@@ -23,6 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var heatAlert = HeatAlertPolicy()
     private var timer: Timer?
     private var unsavedSamples = 0
+    /// 켤 때 조용히 확인해서 찾은 새 버전 (있으면 메뉴 맨 위에 보여 준다)
+    private var availableRelease: ReleaseInfo?
 
     /// 재는 간격. 짧을수록 정확하지만 쿨다운 자신도 CPU를 쓴다.
     private let interval: TimeInterval = 2
@@ -36,6 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+
+        // 등대: 실행 기록·크래시 수집을 시작하고, 새 버전이 있는지 조용히 확인한다.
+        Updates.start()
+        Task { @MainActor [weak self] in
+            self?.availableRelease = try? await Lighthouse.checkForUpdate()
+        }
 
         tick()
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
@@ -107,6 +115,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
 
+        if let release = availableRelease {
+            let item = NSMenuItem(title: "⬆️ 새 버전 \(release.version) 내려받기…", action: #selector(showAvailableRelease), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+            menu.addItem(.separator())
+        }
+
         if let game = monitor.game {
             menu.addItem(info("\(game.name) 실행 중", bold: true))
             if let reading = monitor.reading {
@@ -144,6 +159,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
+        let update = NSMenuItem(title: "업데이트 확인…", action: #selector(checkForUpdates), keyEquivalent: "")
+        update.target = self
+        menu.addItem(update)
+        let stats = NSMenuItem(title: "익명 사용 통계 보내기", action: #selector(toggleCollection), keyEquivalent: "")
+        stats.target = self
+        stats.state = Lighthouse.isCollectionEnabled ? .on : .off
+        stats.toolTip = "실행 기록과 크래시 정보를 익명으로 보내 쿨다운을 고치는 데 써요. 끄면 쌓인 기록도 지워요."
+        menu.addItem(stats)
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "쿨다운 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
@@ -366,6 +390,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let bundleID = sender.representedObject as? String else { return }
         history.clear(bundleID: bundleID)
         saveHistory()
+    }
+
+    @objc private func toggleCollection() {
+        Lighthouse.isCollectionEnabled.toggle()
+    }
+
+    @objc private func showAvailableRelease() {
+        if let release = availableRelease { Updates.presentNewVersion(release) }
+    }
+
+    @objc private func checkForUpdates() {
+        Task { @MainActor [weak self] in
+            do {
+                self?.availableRelease = try await Lighthouse.checkForUpdate()
+                if let release = self?.availableRelease {
+                    Updates.presentNewVersion(release)
+                } else {
+                    Updates.presentUpToDate()
+                }
+            } catch {
+                Updates.presentCheckFailed(error)
+            }
+        }
     }
 
     @objc private func togglePlayTools() {

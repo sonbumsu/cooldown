@@ -20,10 +20,11 @@ mkdir -p "$BUILD_DIR"
 # 소스를 iCloud 밖으로 복사해서 컴파일한다.
 SRC="$BUILD_DIR/src"
 rm -rf "$SRC"
-mkdir -p "$SRC/Core" "$SRC/App" "$SRC/Tests"
+mkdir -p "$SRC/Core" "$SRC/App" "$SRC/Tests" "$SRC/Lighthouse"
 cp Sources/Core/*.swift "$SRC/Core/"
 cp Sources/App/*.swift "$SRC/App/"
 cp Tests/*.swift "$SRC/Tests/"
+cp Vendor/LighthouseSDK/*.swift "$SRC/Lighthouse/" # 등대 SDK (Tools/update-lighthouse.sh 로 복사한 것)
 
 if [[ "${1:-}" == "test" ]]; then
     swiftc -swift-version 5 "$SRC"/Core/*.swift "$SRC"/Tests/main.swift -o "$BUILD_DIR/selftest"
@@ -34,7 +35,7 @@ for ARCH in arm64 x86_64; do
     echo "빌드 중: $ARCH"
     swiftc -O -swift-version 5 -target "$ARCH-apple-macosx14.0" \
         -framework AppKit -framework ServiceManagement -framework UserNotifications \
-        "$SRC"/Core/*.swift "$SRC"/App/*.swift -o "$BUILD_DIR/Cooldown-$ARCH"
+        "$SRC"/Core/*.swift "$SRC"/App/*.swift "$SRC"/Lighthouse/*.swift -o "$BUILD_DIR/Cooldown-$ARCH"
 done
 lipo -create "$BUILD_DIR/Cooldown-arm64" "$BUILD_DIR/Cooldown-x86_64" -output "$BUILD_DIR/Cooldown"
 

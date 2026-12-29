@@ -80,6 +80,7 @@ Firebase로 로그인하는 게임(림버스 컴퍼니 등)은 PlayTools가 저�
 | `Sources/Core` | PlayCover 설정 읽기와 바꾸기, 프리셋, CPU 계산, 설정별 기록, 열 알림 규칙. AppKit 없이 테스트해요. |
 | `Sources/App` | 메뉴바, 프로세스 측정(`proc_pidinfo`), PlayCover 파일 읽고 쓰기 |
 | `Tools/build-playtools.sh` | 로그아웃 버그를 고친 PlayTools 빌드 |
+| `Vendor/LighthouseSDK` | 등대 SDK 복사본 (`Tools/update-lighthouse.sh`로 갱신, 직접 고치지 않음) |
 | `Tests/main.swift` | Core 자체 테스트 |
 
 ### 알아 둘 점
@@ -94,3 +95,12 @@ Firebase로 로그인하는 게임(림버스 컴퍼니 등)은 PlayTools가 저�
 - 기록: `~/Library/Application Support/Cooldown/history.json`
 - 로그인 정보 백업: `~/Library/Application Support/Cooldown/Backups/Login/` (로그인 정보가 들어 있으니 공유하지 마세요)
 - 처음 설정 백업: `~/Library/Application Support/Cooldown/Backups/<번들 ID>.plist`
+
+## 익명 사용 통계
+
+쿨다운은 직접 운영하는 서버([등대](https://github.com/sonbumsu/Deungdae))로 아래 정보만 보내요.
+
+- 새 버전 확인: 지금 버전, 칩 종류 (켤 때와 메뉴의 **업데이트 확인…**)
+- 익명 사용 통계: 앱을 처음 켤 때 만드는 무작위 설치 ID, 앱·macOS 버전, 칩 종류, 실행 시각, 크래시 정보
+
+게임 이름이나 설정, CPU 기록, 로그인 정보는 보내지 않아요. 메뉴의 **익명 사용 통계 보내기**를 끄면 더 보내지 않고, 쌓여 있던 기록과 설치 ID도 지워요.
