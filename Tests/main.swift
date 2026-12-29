@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 // Xcode 없이 돌리는 자체 테스트. `./build.sh test`로 실행한다.
 // 게임이나 PlayCover 없이 확인할 수 있는 Sources/Core 로직만 다룬다.
@@ -158,6 +159,113 @@ test("파일에 있는 항목만 보여 줌") {
 test("너무 무거운 설정 경고") {
     check(GraphicsSettings(resolution: 4, width: 3840, height: 2160, scaler: 1, deviceModel: "").isTooHeavy, "4K")
     check(!GraphicsSettings(resolution: 3, width: 2560, height: 1440, scaler: 1, deviceModel: "").isTooHeavy, "1440p 배율 1")
+}
+
+// MARK: - 로그인 유지
+
+/// PlayTools가 만드는 것과 같은 표에서 SQL을 돌리고 첫 칸들을 돌려준다.
+@discardableResult
+func sql(_ url: URL, _ query: String) -> [String] {
+    var db: OpaquePointer?, statement: OpaquePointer?, rows: [String] = []
+    sqlite3_open(url.path, &db)
+    defer { sqlite3_close(db) }
+    guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else { return ["오류"] }
+    defer { sqlite3_finalize(statement) }
+    while sqlite3_step(statement) == SQLITE_ROW { rows.append(sqlite3_column_text(statement, 0).map { String(cString: $0) } ?? "") }
+    return rows
+}
+
+func withLoginFile(_ body: (URL) throws -> Void) throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("cooldown-\(UUID().uuidString).db")
+    defer { try? FileManager.default.removeItem(at: url) }
+    sql(url, "CREATE TABLE genp (agrp TEXT, acct TEXT, svce TEXT, v_Data TEXT, PRIMARY KEY (agrp, acct, svce))")
+    sql(url, "CREATE TABLE inet (agrp TEXT, acct TEXT, atyp TEXT, path TEXT, port TEXT, ptcl TEXT, sdmn TEXT, srvr TEXT, v_Data TEXT)")
+    for i in 1...3 { saveLogin(url, "token\(i)") }
+    sql(url, "INSERT INTO genp VALUES (NULL, 'b', 'firebase', 'other')")
+    try body(url)
+}
+
+func saveLogin(_ url: URL, _ token: String) { sql(url, "INSERT INTO genp VALUES (NULL, 'a', 'firebase', '\(token)')") }
+func readLogin(_ url: URL) -> [String] { sql(url, "SELECT v_Data FROM genp WHERE acct = 'a' AND svce = 'firebase'") }
+
+test("로그인 정보는 최신 것만 남기고, 새로 저장하면 옛것을 지움") {
+    try withLoginFile { url in
+        check(readLogin(url).first == "token1", "정리하기 전에는 옛것이 먼저 읽힘")
+        check(!LoginDatabase.isEnabled(at: url), "처음에는 꺼짐")
+        check(try LoginDatabase.enable(at: url) == 2, "중복 2개 지움")
+        check(LoginDatabase.isEnabled(at: url), "켜짐")
+        check(readLogin(url) == ["token3"], "최신 것만 남음")
+        saveLogin(url, "token4")
+        saveLogin(url, "token5")
+        check(readLogin(url) == ["token5"], "새로 저장한 것만 남음")
+        check(sql(url, "SELECT v_Data FROM genp WHERE acct = 'b'") == ["other"], "다른 계정은 그대로")
+        check(try LoginDatabase.enable(at: url) == 0, "다시 켜도 그대로")
+        try LoginDatabase.disable(at: url)
+        check(!LoginDatabase.isEnabled(at: url) && readLogin(url) == ["token5"], "꺼도 로그인 정보는 남음")
+    }
+}
+
+test("로그인 파일이 없거나 형식이 다르면 건드리지 않음") {
+    let missing = FileManager.default.temporaryDirectory.appendingPathComponent("cooldown-\(UUID().uuidString).db")
+    check((try? LoginDatabase.enable(at: missing)) == nil, "없는 파일은 실패")
+    check(!FileManager.default.fileExists(atPath: missing.path), "빈 파일을 만들지 않음")
+    try withLoginFile { url in
+        sql(url, "DROP TABLE inet")
+        check((try? LoginDatabase.enable(at: url)) == nil, "표가 없으면 실패")
+        check(readLogin(url).count == 3 && !LoginDatabase.isEnabled(at: url), "실패하면 되돌림")
+    }
+}
+
+// MARK: - PlayTools 자동 복구
+
+/// 임시 폴더에 가짜 PlayTools를 만든다.
+func withPlayTools(_ body: (PlayToolsRepair, (URL, String) throws -> Void) throws -> Void) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("cooldown-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repair = PlayToolsRepair(installed: root.appendingPathComponent("Frameworks/PlayTools.framework"),
+                                 store: root.appendingPathComponent("store"))
+    func write(_ framework: URL, _ content: String) throws {
+        let folder = framework.appendingPathComponent("Versions/A")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: folder.appendingPathComponent("PlayTools"))
+    }
+    try write(repair.installed, "original")
+    try body(repair, write)
+}
+
+test("원본으로 돌아간 PlayTools만 수정본으로 되돌림") {
+    try withPlayTools { repair, write in
+        let prepared = repair.store.appendingPathComponent("PlayTools.framework")
+        check(repair.state() == .notPrepared, "수정본이 없으면 아무것도 안 함")
+        try write(prepared, "patched")
+        let manifest = PlayToolsRepair.Manifest(original: PlayToolsRepair.hash(repair.installed)!, patched: PlayToolsRepair.hash(prepared)!)
+        try JSONEncoder().encode(manifest).write(to: repair.store.appendingPathComponent("manifest.json"))
+
+        check(repair.state() == .original, "원본")
+        let before = repair.fingerprint
+        try repair.repair()
+        check(repair.state() == .patched, "수정본으로 바뀜")
+        check(repair.fingerprint != before, "바뀐 걸 알아챔")
+        let left = try FileManager.default.contentsOfDirectory(atPath: repair.installed.deletingLastPathComponent().path)
+        check(left == ["PlayTools.framework"], "임시 파일이 남지 않음: \(left)")
+
+        try write(repair.installed, "PlayCover 새 버전")
+        check(repair.state() == .unknown && (try? repair.repair()) == nil, "처음 보는 버전은 바꾸지 않음")
+        try write(repair.installed, "original")
+        try write(prepared, "손상")
+        check((try? repair.repair()) == nil && repair.state() == .original, "손상된 수정본은 설치하지 않음")
+    }
+}
+
+test("게임이나 막 켜진 PlayCover를 피해서 되돌림") {
+    func can(_ game: Bool, _ running: Bool, _ launched: Date?) -> Bool {
+        PlayToolsRepair.canRepair(gameRunning: game, playCoverLaunched: launched, playCoverRunning: running, now: t1)
+    }
+    let t1 = Date(timeIntervalSince1970: 1_800_000_000)
+    check(can(false, false, nil), "둘 다 꺼짐")
+    check(!can(true, false, nil), "게임 중")
+    check(!can(false, true, t1 - 3) && can(false, true, t1 - 10), "PlayCover를 켜고 10초 기다림")
+    check(!can(false, true, nil), "언제 켰는지 모르면 기다림")
 }
 
 // MARK: - CPU 계산

@@ -31,6 +31,8 @@ LimbusCompany ▸  프리셋 · 설정별 평균 CPU
 
   iOS 기기 모델은 게임마다 맞는 값이 달라서 프리셋이 건드리지 않아요. 설정은 게임과 PlayCover를 모두 끈 뒤에 바꿀 수 있고, 게임을 다시 켜면 적용돼요.
 - **직접 설정:** 게임 메뉴에서 PlayCover 설정을 하나씩 바꿔요. 해상도(직접 입력 포함), 화면 비율, 렌더 배율, iOS 기기, 마우스 감도, 키매핑, 스크롤 휠, 화면 잠자기 막기, 제목 막대 숨기기, 창을 항상 위에 두기를 다뤄요. PlayCover 버전에 없는 항목은 보이지 않아요.
+- **로그인 유지:** PlayCover가 게임의 로그인 정보를 중복해서 쌓는 문제를 고쳐서 가장 최신 것만 남겨요. 아이디나 비밀번호는 저장하지 않아요. PlayCover의 KeyCover는 꺼 두어야 해요.
+- **PlayTools 자동 복구:** 게임을 껐다 켤 때마다 로그아웃되는 버그를 고친 PlayTools를 유지해요. PlayCover는 켤 때마다 원본으로 덮어쓰는데, 쿨다운이 게임이 꺼져 있을 때 되돌려 놓아요. 아래 [로그아웃 버그 고치기](#로그아웃-버그-고치기)를 먼저 해야 메뉴에 보여요.
 - **알림:** 게임 중에 맥이 "뜨거움" 단계 이상이 되면 알려 줘요 (10분에 한 번까지).
 
 ## 요구 사항
@@ -50,12 +52,23 @@ Xcode 없이 Command Line Tools만으로 빌드해요.
 
 처음 켜면 **"다른 앱의 데이터에 접근하려고 합니다"** 창이 뜰 수 있어요. PlayCover 설정 파일을 읽고 바꾸려면 허용해야 해요.
 
+## 로그아웃 버그 고치기
+
+Firebase로 로그인하는 게임(림버스 컴퍼니 등)은 PlayTools가 저장된 로그인 정보를 잘못된 형식으로 돌려줘서 켤 때마다 로그아웃돼요. [수정안](https://github.com/PlayCover/PlayTools/pull/240)이 아직 정식으로 반영되지 않아서, 직접 빌드해서 써요. **PlayCover 4.0.0-prerelease**와 Xcode가 필요해요.
+
+```sh
+./Tools/build-playtools.sh
+```
+
+수정본은 `~/Library/Application Support/Cooldown/PlayTools`에 저장되고, 쿨다운이 켜져 있으면 게임이 꺼져 있을 때 자동으로 설치돼요 (이미 다른 수정본을 쓰고 있었다면 PlayCover를 한 번 열어 원본으로 되돌린 뒤에 설치돼요). PlayCover로 설치한 모든 게임에 적용되는 비공식 수정이에요. 되돌리려면 메뉴에서 **PlayTools 자동 복구**를 끄고 PlayCover를 한 번 여세요. PlayCover가 업데이트되면 새 버전은 건드리지 않고 메뉴에 알려 줘요.
+
 ## 구조
 
 | 폴더 | 내용 |
 |---|---|
 | `Sources/Core` | PlayCover 설정 읽기와 바꾸기, 프리셋, CPU 계산, 설정별 기록, 열 알림 규칙. AppKit 없이 테스트해요. |
 | `Sources/App` | 메뉴바, 프로세스 측정(`proc_pidinfo`), PlayCover 파일 읽고 쓰기 |
+| `Tools/build-playtools.sh` | 로그아웃 버그를 고친 PlayTools 빌드 |
 | `Tests/main.swift` | Core 자체 테스트 |
 
 ### 알아 둘 점
@@ -68,4 +81,5 @@ Xcode 없이 Command Line Tools만으로 빌드해요.
 ## 저장 위치
 
 - 기록: `~/Library/Application Support/Cooldown/history.json`
+- 로그인 정보 백업: `~/Library/Application Support/Cooldown/Backups/Login/` (로그인 정보가 들어 있으니 공유하지 마세요)
 - 처음 설정 백업: `~/Library/Application Support/Cooldown/Backups/<번들 ID>.plist`

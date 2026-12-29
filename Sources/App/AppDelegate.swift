@@ -18,6 +18,7 @@ private final class SettingChange: NSObject {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let monitor = GameMonitor()
+    private let playTools = PlayToolsKeeper()
     private var history = HistoryStore.load()
     private var heatAlert = HeatAlertPolicy()
     private var timer: Timer?
@@ -54,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func tick() {
         let wasRunning = monitor.game != nil
         monitor.tick()
+        playTools.tick(gameRunning: monitor.game != nil)
 
         if let game = monitor.game, let reading = monitor.reading, let settings = game.settings {
             history.record(bundleID: game.bundleID, settings: settings,
@@ -137,11 +139,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
+        addPlayToolsItems(to: menu)
         let login = NSMenuItem(title: "로그인할 때 열기", action: #selector(toggleLoginItem), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
         menu.addItem(NSMenuItem(title: "쿨다운 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    /// 수정된 PlayTools를 만들어 둔 경우에만 보인다.
+    private func addPlayToolsItems(to menu: NSMenu) {
+        let state = playTools.currentState()
+        guard state != .notPrepared else { return }
+        let item = NSMenuItem(title: "PlayTools 자동 복구", action: #selector(togglePlayTools), keyEquivalent: "")
+        item.target = self
+        item.state = playTools.isOn ? .on : .off
+        menu.addItem(item)
+        if let failure = playTools.failure {
+            menu.addItem(info("⚠️ \(failure)"))
+        } else if state == .unknown {
+            menu.addItem(info("⚠️ PlayCover가 업데이트돼서 수정본을 새로 만들어야 해요"))
+        } else if state == .original {
+            menu.addItem(info(playTools.isOn ? "게임이 꺼져 있을 때 되돌려요" : "지금은 원본이라 로그아웃될 수 있어요"))
+        }
     }
 
     private func gameMenu(_ game: InstalledGame) -> NSMenu {
@@ -171,6 +191,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
             menu.addItem(info("직접 설정", bold: true))
             addSettings(to: menu, bundleID: game.bundleID, plist: plist, locked: lock != nil)
+        }
+
+        menu.addItem(.separator())
+        let keepsLogin = LoginStore.isEnabled(game.bundleID)
+        let login = NSMenuItem(title: "로그인 유지", action: lock != nil ? nil : #selector(toggleKeepLogin(_:)), keyEquivalent: "")
+        login.target = self
+        login.representedObject = game.bundleID
+        login.state = keepsLogin ? .on : .off
+        menu.addItem(login)
+        if keepsLogin && LoginStore.isKeyCoverOn {
+            menu.addItem(info("⚠️ PlayCover 설정에서 KeyCover를 꺼야 계속 유지돼요"))
         }
 
         if PlayCoverStore.hasBackup(game.bundleID) {
@@ -262,6 +293,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func toggleKeepLogin(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String else { return }
+        do {
+            if LoginStore.isEnabled(bundleID) {
+                try LoginStore.disable(bundleID)
+            } else {
+                try LoginStore.enable(bundleID)
+            }
+        } catch {
+            showError("로그인 유지를 바꾸지 못했어요", error)
+        }
+    }
+
     @objc private func changeSetting(_ sender: NSMenuItem) {
         guard let change = sender.representedObject as? SettingChange else { return }
         do {
@@ -322,6 +366,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let bundleID = sender.representedObject as? String else { return }
         history.clear(bundleID: bundleID)
         saveHistory()
+    }
+
+    @objc private func togglePlayTools() {
+        playTools.isOn.toggle()
     }
 
     @objc private func toggleLoginItem() {
