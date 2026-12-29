@@ -93,6 +93,73 @@ test("지금 설정과 맞는 프리셋 찾기") {
     check(Preset.find("cool") == .cool && Preset.find("없음") == nil, "id로 찾기")
 }
 
+// MARK: - 직접 설정
+
+let auto = (width: 1470, height: 918)
+
+test("설정 하나만 바꾸고 나머지는 그대로 둠") {
+    let original = try parse(playCoverXML)
+    let changed = SettingEditor.set("keymapping", to: .bool(false), in: original, autoSize: auto)
+    check(SettingValue.bool(false).matches(changed["keymapping"]), "키매핑 꺼짐")
+    let rest = original.filter { $0.key != "keymapping" } as NSDictionary
+    check(rest.isEqual(to: changed.filter { $0.key != "keymapping" }), "다른 항목은 그대로")
+}
+
+test("해상도와 비율을 바꾸면 창 크기도 PlayCover처럼 계산") {
+    func size(_ r: Int, _ a: Int) -> [Int]? { SettingEditor.size(resolution: r, aspect: a, autoSize: auto).map { [$0.width, $0.height] } }
+    check(size(2, 1) == [1920, 1080] && size(3, 1) == [2560, 1440] && size(4, 1) == [3840, 2160], "16:9")
+    check(size(2, 0) == [1440, 1080] && size(2, 2) == [1728, 1080], "4:3과 16:10")
+    check(size(0, 1) == [1920, 1080] && size(1, 1) == [1470, 918], "앱 기본값과 자동")
+    check(size(5, 1) == nil, "사용자화는 계산하지 않음")
+
+    var plist = try parse(playCoverXML)
+    plist["aspectRatio"] = 1
+    plist = SettingEditor.set("resolution", to: .int(3), in: plist, autoSize: auto)
+    plist = SettingEditor.set("aspectRatio", to: .int(2), in: plist, autoSize: auto)
+    check(plist["windowWidth"] as? Int == 2304 && plist["windowHeight"] as? Int == 1440, "1440p 16:10")
+    let preset = GraphicsSettings(plist: Preset.cool.applied(to: plist))
+    check(preset?.width == 1920 && SettingValue.int(1).matches(Preset.cool.applied(to: plist)["aspectRatio"]), "프리셋은 16:9로 되돌림")
+}
+
+test("해상도 직접 입력") {
+    let custom = SettingEditor.setCustomSize(width: 1600, height: 900, in: try parse(playCoverXML))
+    let s = GraphicsSettings(plist: custom)
+    check(s?.resolution == 5 && s?.width == 1600 && s?.height == 900, "사용자화로 저장")
+    check(GameSetting.pickers[0].currentTitle(in: custom) == "1600×900", "메뉴에 크기 표시")
+    check(SettingEditor.parseSize(width: " 1600", height: "900 ")?.width == 1600, "공백은 무시")
+    check(SettingEditor.parseSize(width: "", height: "900") == nil && SettingEditor.parseSize(width: "abc", height: "900") == nil, "숫자가 아님")
+    check(SettingEditor.parseSize(width: "0", height: "900") == nil && SettingEditor.parseSize(width: "99999", height: "900") == nil, "범위 밖")
+}
+
+test("바꾼 값의 저장 형식 유지") {
+    var plist = SettingEditor.set("customScaler", to: .double(1), in: try parse(playCoverXML), autoSize: auto)
+    plist = SettingEditor.set("resolution", to: .int(2), in: plist, autoSize: auto)
+    plist = SettingEditor.set("keymapping", to: .bool(false), in: plist, autoSize: auto)
+    let xml = String(decoding: try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0), as: UTF8.self)
+    check(xml.contains("<key>customScaler</key>\n\t<real>1</real>"), "배율 <real>")
+    check(xml.contains("<key>resolution</key>\n\t<integer>2</integer>"), "해상도 <integer>")
+    check(xml.contains("<key>keymapping</key>\n\t<false/>"), "키매핑 <false/>")
+}
+
+test("파일에 있는 항목만 보여 줌") {
+    var plist = try parse(playCoverXML)
+    let hide = GameSetting.toggles.first { $0.key == "hideTitleBar" }!
+    let aspect = GameSetting.pickers.first { $0.key == "aspectRatio" }!
+    let scaler = GameSetting.pickers.first { $0.key == "customScaler" }!
+    check(!hide.isAvailable(in: plist), "옛 버전에는 없는 항목")
+    plist["aspectRatio"] = 1
+    check(!aspect.isAvailable(in: plist), "자동 해상도에서는 비율 숨김")
+    plist["resolution"] = 2
+    check(aspect.isAvailable(in: plist), "1080p에서는 비율 보임")
+    plist["customScaler"] = 1.7
+    check(scaler.currentTitle(in: plist) == "1.7", "목록에 없는 배율도 표시")
+}
+
+test("너무 무거운 설정 경고") {
+    check(GraphicsSettings(resolution: 4, width: 3840, height: 2160, scaler: 1, deviceModel: "").isTooHeavy, "4K")
+    check(!GraphicsSettings(resolution: 3, width: 2560, height: 1440, scaler: 1, deviceModel: "").isTooHeavy, "1440p 배율 1")
+}
+
 // MARK: - CPU 계산
 
 test("Apple 실리콘의 마하 틱을 나노초로") {

@@ -2,6 +2,19 @@ import AppKit
 import ServiceManagement
 import UserNotifications
 
+/// 메뉴 항목에 붙여 두는 "어느 게임의 어떤 설정을 무엇으로"
+private final class SettingChange: NSObject {
+    let bundleID: String
+    let key: String
+    let value: SettingValue
+
+    init(bundleID: String, key: String, value: SettingValue) {
+        self.bundleID = bundleID
+        self.key = key
+        self.value = value
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let monitor = GameMonitor()
@@ -133,27 +146,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func gameMenu(_ game: InstalledGame) -> NSMenu {
         let menu = NSMenu()
-        let running = monitor.game?.bundleID == game.bundleID
-        let settings = PlayCoverStore.settings(for: game.bundleID)
+        let lock = PlayCoverStore.lockReason(game.bundleID)
+        let plist = try? PlayCoverStore.readPlist(game.bundleID)
+        let settings = plist.flatMap(GraphicsSettings.init(plist:))
 
         menu.addItem(info(settings.map { "지금 설정: \($0.summary)" } ?? "설정 파일을 읽을 수 없어요"))
-        if let model = settings?.deviceModel, !model.isEmpty {
-            menu.addItem(info("iOS 기기: \(model)"))
+        if settings?.isTooHeavy == true {
+            menu.addItem(info("⚠️ 해상도와 배율이 높아서 게임이 꺼질 수 있어요"))
         }
+        if let lock { menu.addItem(info("🔒 \(lock)")) }
 
         menu.addItem(.separator())
-        menu.addItem(info(running ? "프리셋 (게임을 끈 뒤에 바꿀 수 있어요)" : "프리셋", bold: true))
+        menu.addItem(info("프리셋", bold: true))
         for preset in Preset.all {
             let item = NSMenuItem(title: "\(preset.name)  —  \(preset.detail)",
-                                  action: running ? nil : #selector(applyPreset(_:)), keyEquivalent: "")
+                                  action: lock != nil ? nil : #selector(applyPreset(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = [game.bundleID, preset.id]
             item.state = settings.map(preset.matches) == true ? .on : .off
             menu.addItem(item)
         }
+
+        if let plist {
+            menu.addItem(.separator())
+            menu.addItem(info("직접 설정", bold: true))
+            addSettings(to: menu, bundleID: game.bundleID, plist: plist, locked: lock != nil)
+        }
+
         if PlayCoverStore.hasBackup(game.bundleID) {
+            menu.addItem(.separator())
             let restore = NSMenuItem(title: "처음 설정으로 되돌리기",
-                                     action: running ? nil : #selector(restoreBackup(_:)), keyEquivalent: "")
+                                     action: lock != nil ? nil : #selector(restoreBackup(_:)), keyEquivalent: "")
             restore.target = self
             restore.representedObject = game.bundleID
             menu.addItem(restore)
@@ -182,6 +205,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return menu
     }
 
+    /// PlayCover 설정을 하나씩 바꾸는 항목들. 잠겨 있으면 지금 값만 보여 준다.
+    private func addSettings(to menu: NSMenu, bundleID: String, plist: [String: Any], locked: Bool) {
+        func changeItem(_ title: String, _ key: String, _ value: SettingValue) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: locked ? nil : #selector(changeSetting(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = SettingChange(bundleID: bundleID, key: key, value: value)
+            return item
+        }
+
+        for setting in GameSetting.pickers where setting.isAvailable(in: plist) {
+            let item = NSMenuItem(title: "\(setting.title): \(setting.currentTitle(in: plist))", action: nil, keyEquivalent: "")
+            let choices = NSMenu()
+            for choice in setting.choices {
+                let option = changeItem(choice.title, setting.key, choice.value)
+                option.state = choice.value.matches(plist[setting.key]) ? .on : .off
+                choices.addItem(option)
+            }
+            if setting.key == "resolution" {
+                let custom = NSMenuItem(title: "직접 입력…", action: locked ? nil : #selector(enterCustomSize(_:)), keyEquivalent: "")
+                custom.target = self
+                custom.representedObject = bundleID
+                custom.state = SettingValue.int(5).matches(plist[setting.key]) ? .on : .off
+                choices.addItem(custom)
+            }
+            item.submenu = choices
+            menu.addItem(item)
+        }
+        for setting in GameSetting.toggles where setting.isAvailable(in: plist) {
+            let isOn = SettingValue.bool(true).matches(plist[setting.key])
+            let item = changeItem(setting.title, setting.key, .bool(!isOn))
+            item.state = isOn ? .on : .off
+            menu.addItem(item)
+        }
+    }
+
     /// 누를 수 없는 안내 줄
     private func info(_ text: String, bold: Bool = false) -> NSMenuItem {
         let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
@@ -198,9 +256,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let pair = sender.representedObject as? [String], pair.count == 2,
               let preset = Preset.find(pair[1]) else { return }
         do {
-            try PlayCoverStore.apply(preset, to: pair[0])
+            try PlayCoverStore.update(pair[0]) { preset.applied(to: $0) }
         } catch {
             showError("프리셋을 적용하지 못했어요", error)
+        }
+    }
+
+    @objc private func changeSetting(_ sender: NSMenuItem) {
+        guard let change = sender.representedObject as? SettingChange else { return }
+        do {
+            try PlayCoverStore.update(change.bundleID) {
+                SettingEditor.set(change.key, to: change.value, in: $0, autoSize: PlayCoverStore.autoSize)
+            }
+        } catch {
+            showError("설정을 바꾸지 못했어요", error)
+        }
+    }
+
+    @objc private func enterCustomSize(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String else { return }
+        let current = PlayCoverStore.settings(for: bundleID)
+        let width = NSTextField(string: "\(current?.width ?? 1920)")
+        let height = NSTextField(string: "\(current?.height ?? 1080)")
+        let row = NSStackView(views: [width, NSTextField(labelWithString: "×"), height])
+        row.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
+        width.widthAnchor.constraint(equalTo: height.widthAnchor).isActive = true
+        width.nextKeyView = height
+
+        let alert = NSAlert()
+        alert.messageText = "해상도 직접 입력"
+        alert.informativeText = "가로 × 세로 (320~7680)"
+        alert.accessoryView = row
+        alert.addButton(withTitle: "적용")
+        alert.addButton(withTitle: "취소")
+        alert.window.initialFirstResponder = width
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        guard let size = SettingEditor.parseSize(width: width.stringValue, height: height.stringValue) else {
+            let error = NSAlert()
+            error.messageText = "해상도를 바꾸지 못했어요"
+            error.informativeText = "가로와 세로에 320부터 7680 사이의 숫자를 넣어 주세요."
+            error.runModal()
+            return
+        }
+        do {
+            try PlayCoverStore.update(bundleID) {
+                SettingEditor.setCustomSize(width: size.width, height: size.height, in: $0)
+            }
+        } catch {
+            showError("해상도를 바꾸지 못했어요", error)
         }
     }
 

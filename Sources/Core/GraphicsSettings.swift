@@ -3,7 +3,7 @@ import Foundation
 /// PlayCover가 게임마다 저장하는 설정 중에서 발열과 선명도를 정하는 값.
 /// 파일: ~/Library/Containers/io.playcover.PlayCover/App Settings/<번들 ID>.plist
 struct GraphicsSettings: Codable, Hashable {
-    /// PlayCover의 "해상도" 항목. 0 앱 기본값, 1 자동, 2 1080p, 3 1440p, 4 4K, 5 사용자화
+    /// PlayCover의 "해상도" 항목. 0 앱 기본값, 1 자동, 2 1080p, 3 1440p, 4 4K, 5 사용자화, 6 창 크기 조절 (4.0부터)
     var resolution: Int
     var width: Int
     var height: Int
@@ -38,6 +38,7 @@ struct GraphicsSettings: Codable, Hashable {
         case 3: "1440p"
         case 4: "4K"
         case 5: "사용자화"
+        case 6: "창 크기 조절"
         default: "해상도 \(resolution)"
         }
     }
@@ -47,6 +48,9 @@ struct GraphicsSettings: Codable, Hashable {
         let size = (2...5).contains(resolution) ? " (\(width)×\(height))" : ""
         return "\(resolutionName)\(size) · 배율 \(Format.number(scaler))"
     }
+
+    /// PlayCover가 "게임이 꺼질 수 있다"고 경고하는 기준과 같다.
+    var isTooHeavy: Bool { Double(width * height) * scaler >= 2_621_440 * 2 }
 
     // 파일에서 읽으면 NSNumber, 테스트에서 직접 만들면 Int나 Double이라 둘 다 받는다.
     private static func int(_ value: Any?) -> Int? {

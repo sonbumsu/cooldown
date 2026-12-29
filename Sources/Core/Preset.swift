@@ -28,6 +28,8 @@ struct Preset: Equatable {
         result["resolution"] = resolution
         result["windowWidth"] = width
         result["windowHeight"] = height
+        // 프리셋 크기는 16:9라서, 비율 항목이 있으면 맞춰 준다.
+        if result["aspectRatio"] != nil { result["aspectRatio"] = 1 }
         result["customScaler"] = scaler // Double이라 파일에 <real>로 저장된다 (PlayCover가 읽는 형식)
         return result
     }
