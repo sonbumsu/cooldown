@@ -40,6 +40,17 @@ LimbusCompany ▸  프리셋 · 설정별 평균 CPU
 - macOS 14 (Sonoma) 이상, Apple Silicon·Intel 맥
 - [PlayCover](https://github.com/PlayCover/PlayCover) 3.x로 설치한 게임
 
+## 설치
+
+1. [Releases](https://github.com/sonbumsu/cooldown/releases/latest)에서 `Cooldown-x.x.x.zip`을 내려받아 압축을 풀어요.
+2. `Cooldown.app`을 **응용 프로그램** 폴더로 옮기고 실행해요.
+
+Apple 개발자 인증서로 공증하지 않은 앱이라 처음 실행할 때 macOS가 막아요. 경고 창을 닫고 **시스템 설정 → 개인정보 보호 및 보안**에서 **그래도 열기**를 누르거나, 터미널에서 아래 명령을 실행한 뒤 다시 여세요.
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Cooldown.app
+```
+
 ## 빌드
 
 Xcode 없이 Command Line Tools만으로 빌드해요.
