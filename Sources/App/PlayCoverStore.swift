@@ -3,6 +3,8 @@ import AppKit
 struct InstalledGame {
     let bundleID: String
     let name: String
+    let version: String
+    let url: URL
 }
 
 enum StoreError: LocalizedError {
@@ -37,7 +39,8 @@ enum PlayCoverStore {
                 let info = NSDictionary(contentsOf: url.appendingPathComponent("Info.plist")) as? [String: Any]
                 let id = info?["CFBundleIdentifier"] as? String ?? url.deletingPathExtension().lastPathComponent
                 let name = info?["CFBundleDisplayName"] as? String ?? info?["CFBundleName"] as? String ?? id
-                return InstalledGame(bundleID: id, name: name)
+                let version = info?["CFBundleShortVersionString"] as? String ?? ""
+                return InstalledGame(bundleID: id, name: name, version: version, url: url)
             }
             .sorted { $0.name < $1.name }
     }

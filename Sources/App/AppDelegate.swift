@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import UniformTypeIdentifiers
 import UserNotifications
 
 /// 메뉴 항목에 붙여 두는 "어느 게임의 어떤 설정을 무엇으로"
@@ -15,10 +16,12 @@ private final class SettingChange: NSObject {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let monitor = GameMonitor()
     private let playTools = PlayToolsKeeper()
+    private let updater = GameUpdater()
     private var history = HistoryStore.load()
     private var heatAlert = HeatAlertPolicy()
     private var timer: Timer?
@@ -45,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.availableRelease = try? await Lighthouse.checkForUpdate()
         }
 
+        updater.notify = { [weak self] in self?.notify($0, $1) }
         tick()
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -63,7 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func tick() {
         let wasRunning = monitor.game != nil
         monitor.tick()
-        playTools.tick(gameRunning: monitor.game != nil)
+        updater.tick(gameRunning: monitor.game != nil)
+        // PlayCover가 설치하는 동안에는 PlayTools를 바꾸지 않는다.
+        playTools.tick(gameRunning: monitor.game != nil || updater.isInstalling)
 
         if let game = monitor.game, let reading = monitor.reading, let settings = game.settings {
             history.record(bundleID: game.bundleID, settings: settings,
@@ -102,9 +108,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func notifyHot(_ gameName: String) {
+        notify("\(gameName) 때문에 맥이 뜨거워요",
+               "게임 안에서 프레임을 30으로 낮추거나, 게임을 끄고 쿨다운 메뉴에서 '시원하게' 프리셋을 써 보세요.")
+    }
+
+    private func notify(_ title: String, _ body: String) {
         let content = UNMutableNotificationContent()
-        content.title = "\(gameName) 때문에 맥이 뜨거워요"
-        content.body = "게임 안에서 프레임을 30으로 낮추거나, 게임을 끄고 쿨다운 메뉴에서 '시원하게' 프리셋을 써 보세요."
+        content.title = title
+        content.body = body
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
@@ -148,7 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(info("PlayCover로 설치한 게임이 없어요"))
         }
         for game in games {
-            let item = NSMenuItem(title: game.name, action: nil, keyEquivalent: "")
+            let badge = updater.newVersion(of: game).map { "  ⬆️ \($0)" } ?? ""
+            let item = NSMenuItem(title: game.name + badge, action: nil, keyEquivalent: "")
             item.submenu = gameMenu(game)
             menu.addItem(item)
         }
@@ -194,6 +206,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let plist = try? PlayCoverStore.readPlist(game.bundleID)
         let settings = plist.flatMap(GraphicsSettings.init(plist:))
 
+        addUpdateItems(to: menu, game: game)
+        menu.addItem(.separator())
         menu.addItem(info(settings.map { "지금 설정: \($0.summary)" } ?? "설정 파일을 읽을 수 없어요"))
         if settings?.isTooHeavy == true {
             menu.addItem(info("⚠️ 해상도와 배율이 높아서 게임이 꺼질 수 있어요"))
@@ -260,6 +274,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return menu
     }
 
+    /// 게임 버전과 업데이트 진행 상황
+    private func addUpdateItems(to menu: NSMenu, game: InstalledGame) {
+        switch updater.job {
+        case .waiting(let target, let ready) where target.bundleID == game.bundleID:
+            menu.addItem(info(ready == nil ? "다운로드 폴더에 새 IPA가 생기면 설치해요" : "게임을 끄면 \(ready!.version)을(를) 설치해요"))
+            let cancel = NSMenuItem(title: "업데이트 기다리기 취소", action: #selector(cancelGameUpdate), keyEquivalent: "")
+            cancel.target = self
+            menu.addItem(cancel)
+        case .installing(let installation) where installation.game.bundleID == game.bundleID:
+            menu.addItem(info("PlayCover로 \(installation.version) 설치 중…"))
+        default:
+            let newVersion = updater.newVersion(of: game)
+            menu.addItem(info(newVersion.map { "버전 \(game.version) → \($0) 나왔어요" } ?? "버전 \(game.version)"))
+            let update = NSMenuItem(title: "게임 업데이트…", action: updater.isInstalling ? nil : #selector(updateGame(_:)), keyEquivalent: "")
+            update.target = self
+            update.representedObject = game.bundleID
+            menu.addItem(update)
+        }
+    }
+
     /// PlayCover 설정을 하나씩 바꾸는 항목들. 잠겨 있으면 지금 값만 보여 준다.
     private func addSettings(to menu: NSMenu, bundleID: String, plist: [String: Any], locked: Bool) {
         func changeItem(_ title: String, _ key: String, _ value: SettingValue) -> NSMenuItem {
@@ -306,6 +340,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: - 동작
+
+    /// 다운로드 폴더에 새 IPA가 있으면 바로 설치하고, 없으면 기다리거나 파일을 고르게 한다.
+    @objc private func updateGame(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String,
+              let game = PlayCoverStore.installedGames().first(where: { $0.bundleID == bundleID }) else { return }
+        let alert = NSAlert()
+        NSApp.activate()
+        do {
+            var canReadDownloads = true
+            var found: IPAFile?
+            do { found = try updater.downloaded(for: game) } catch { canReadDownloads = false }
+            if let ipa = found {
+                alert.messageText = "\(game.name)를 \(ipa.version)(으)로 업데이트할까요?"
+                alert.informativeText = "지금 버전: \(game.version)\n파일: \(ipa.url.lastPathComponent)\n\nPlayCover로 다시 설치해요. 설정과 키매핑은 그대로예요."
+                alert.addButton(withTitle: "설치")
+                alert.addButton(withTitle: "다른 파일 고르기…")
+                alert.addButton(withTitle: "취소")
+                switch alert.runModal() {
+                case .alertFirstButtonReturn: try updater.install(ipa, for: game)
+                case .alertSecondButtonReturn: try chooseIPA(for: game)
+                default: break
+                }
+                return
+            }
+            alert.messageText = "\(game.name)의 새 IPA가 필요해요"
+            alert.informativeText = """
+                지금 버전: \(game.version)\(updater.newVersion(of: game).map { "\n새 버전: \($0)" } ?? "")
+
+                평소 받던 곳에서 새 IPA를 내려받으세요. \(canReadDownloads
+                    ? "기다리기를 누르면 다운로드 폴더에 파일이 생기는 대로 PlayCover로 설치해요."
+                    : "다운로드 폴더를 읽을 수 없어서 파일을 직접 골라야 해요. 시스템 설정 → 개인정보 보호 및 보안 → 파일 및 폴더에서 허용할 수 있어요.")
+                """
+            if canReadDownloads { alert.addButton(withTitle: "기다리기") }
+            let choose = alert.addButton(withTitle: "파일 고르기…")
+            let cancel = alert.addButton(withTitle: "취소")
+            // 버튼 수가 달라져도 같은 뜻이 되도록 번호를 정해 둔다.
+            choose.tag = NSApplication.ModalResponse.alertSecondButtonReturn.rawValue
+            cancel.tag = NSApplication.ModalResponse.alertThirdButtonReturn.rawValue
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: updater.wait(for: game)
+            case .alertSecondButtonReturn: try chooseIPA(for: game)
+            default: break
+            }
+        } catch {
+            showError("\(game.name)를 업데이트하지 못했어요", error)
+        }
+    }
+
+    private func chooseIPA(for game: InstalledGame) throws {
+        let panel = NSOpenPanel()
+        panel.message = "\(game.name)의 IPA 파일을 골라 주세요"
+        panel.directoryURL = GameUpdater.downloads
+        panel.allowedContentTypes = UTType(filenameExtension: "ipa").map { [$0] } ?? []
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let ipa = IPAFile(url: url) else { throw StoreError.locked("IPA 파일을 읽을 수 없어요.") }
+        guard ipa.bundleID == game.bundleID else {
+            throw StoreError.locked("다른 게임의 IPA예요 (\(ipa.bundleID)).")
+        }
+        if !GameVersion.isNewer(ipa.version, than: game.version) {
+            let alert = NSAlert()
+            alert.messageText = "새 버전이 아니에요. 그래도 설치할까요?"
+            alert.informativeText = "지금 버전: \(game.version)\n고른 파일: \(ipa.version)"
+            alert.addButton(withTitle: "취소")
+            alert.addButton(withTitle: "설치")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        try updater.install(ipa, for: game)
+    }
+
+    @objc private func cancelGameUpdate() {
+        updater.cancelWaiting()
+    }
 
     @objc private func applyPreset(_ sender: NSMenuItem) {
         guard let pair = sender.representedObject as? [String], pair.count == 2,

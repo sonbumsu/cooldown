@@ -352,6 +352,69 @@ test("식었다가 다시 뜨거워지면 10분이 지나야 다시 알림") {
     check(p.shouldAlert(state: .serious, gameRunning: true, now: t0 + 601), "10분 뒤에는 다시 알림")
 }
 
+// MARK: - 게임 업데이트
+
+test("게임 버전 비교") {
+    check(GameVersion.isNewer("1.122.1", than: "1.122.0"), "뒷자리")
+    check(GameVersion.isNewer("1.10", than: "1.9"), "글자가 아니라 숫자로 비교")
+    check(!GameVersion.isNewer("1.2.0", than: "1.2") && !GameVersion.isNewer("1.2", than: "1.2.0"), "1.2와 1.2.0은 같음")
+    check(!GameVersion.isNewer("1.121.9", than: "1.122.0"), "옛 버전")
+}
+
+test("App Store 조회") {
+    let data = Data(#"{"resultCount":1,"results":[{"version":"1.122.1","trackName":"Limbus Company"}]}"#.utf8)
+    check(AppStoreLookup.version(from: data) == "1.122.1", "버전 읽기")
+    check(AppStoreLookup.version(from: Data(#"{"resultCount":0,"results":[]}"#.utf8)) == nil, "스토어에 없는 게임")
+    check(AppStoreLookup.newest(["1.122.0", "1.122.1"]) == "1.122.1", "더 새로운 쪽")
+    check(AppStoreLookup.newest([]) == nil, "조회 실패")
+    check(AppStoreLookup.url(bundleID: "a.b", country: "kr", at: Date(timeIntervalSince1970: 7)).absoluteString
+          == "https://itunes.apple.com/lookup?bundleId=a.b&country=kr&t=7", "주소")
+}
+
+test("IPA에서 게임과 버전 읽고 가장 새로운 것 고르기") {
+    let files = FileManager.default
+    let folder = files.temporaryDirectory.appendingPathComponent("cooldown-ipa-\(UUID().uuidString)")
+    defer { try? files.removeItem(at: folder) }
+
+    func makeIPA(_ name: String, id: String, version: String) throws {
+        let work = folder.appendingPathComponent("work-\(name)")
+        let app = work.appendingPathComponent("Payload/My [Game].app")
+        // 앱 안의 확장에도 Info.plist가 있다. 이걸 게임으로 읽으면 안 된다.
+        let plugin = app.appendingPathComponent("Aaa.appex")
+        try files.createDirectory(at: plugin, withIntermediateDirectories: true)
+        for (target, bundleID) in [(app, id), (plugin, id + ".plugin")] {
+            let info = ["CFBundleIdentifier": bundleID, "CFBundleShortVersionString": version]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+                .write(to: target.appendingPathComponent("Info.plist"))
+        }
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-qr", folder.appendingPathComponent("\(name).ipa").path, "Payload"]
+        zip.currentDirectoryURL = work
+        try zip.run()
+        zip.waitUntilExit()
+    }
+    try makeIPA("old", id: "com.game", version: "1.9")
+    try makeIPA("new", id: "com.game", version: "1.10")
+    try makeIPA("other", id: "com.other", version: "9.0")
+
+    let new = folder.appendingPathComponent("new.ipa")
+    let ipa = IPAFile(url: new)
+    check(ipa?.bundleID == "com.game" && ipa?.version == "1.10", "\(String(describing: ipa))")
+
+    let partial = folder.appendingPathComponent("partial.ipa")
+    let whole = try Data(contentsOf: new)
+    try whole.prefix(whole.count / 2).write(to: partial)
+    check(IPAFile(url: partial) == nil, "덜 받은 파일")
+
+    var finder = IPAFinder(folder: folder)
+    check(try finder.newest(bundleID: "com.game", after: "1.8")?.version == "1.10", "가장 새로운 것")
+    check(try finder.newest(bundleID: "com.game", after: "1.10") == nil, "이미 최신")
+    try files.removeItem(at: new)
+    try whole.write(to: partial)
+    check(try finder.newest(bundleID: "com.game", after: "1.9")?.url.lastPathComponent == "partial.ipa", "마저 받으면 찾음")
+}
+
 // MARK: - 글자
 
 test("메뉴에 보여 줄 글자") {
